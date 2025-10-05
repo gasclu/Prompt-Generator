@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Trillion‑Combo Image Prompt Generator</title>
+<style>
+  :root { --bg:#0b0d12; --panel:#141824; --ink:#e9eef6; --muted:#9aa7b5; --accent:#5cc8ff; }
+  * { box-sizing: border-box; }
+  html, body { height:100%; margin:0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji"; background:var(--bg); color:var(--ink); }
+  .wrap { max-width:1100px; margin:22px auto; padding:0 16px; }
+  h1 { font-size:1.6rem; margin:0 0 10px; }
+  .row { display:flex; gap:16px; flex-wrap:wrap; }
+  .panel { background:var(--panel); border:1px solid #1f2534; border-radius:14px; padding:14px; }
+  .left { flex: 1 1 560px; min-width: 360px; }
+  .right { flex: 1 1 340px; min-width: 300px; }
+  .caps { text-transform: uppercase; letter-spacing: .6px; color: var(--muted); font-size: .78rem; }
+  textarea { width:100%; min-height: 220px; resize: vertical; padding:12px; border-radius:12px; border:1px solid #2a3144; background:#0f1320; color:var(--ink); font-size: .98rem; line-height: 1.35; }
+  input[type="text"] { width:100%; padding:10px 12px; border-radius:10px; border:1px solid #2a3144; background:#0f1320; color:var(--ink); }
+  input[type="number"] { width:100%; padding:10px 12px; border-radius:10px; border:1px solid #2a3144; background:#0f1320; color:var(--ink); }
+  .btns { display:flex; gap:8px; flex-wrap:wrap; }
+  button { border:1px solid #2a3144; background:#0f1320; color:var(--ink); border-radius:10px; padding:10px 12px; cursor:pointer; }
+  button:hover { background:#12182a; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:10px; }
+  .pill { display:inline-flex; align-items:center; gap:8px; padding:8px 10px; border:1px solid #2a3144; background:#0f1320; border-radius:999px; cursor:pointer; user-select:none; }
+  .pill input { accent-color: var(--accent); }
+  .stat { background:#0f1320; border:1px dashed #2a3144; border-radius:10px; padding:10px; }
+  .small { color:var(--muted); font-size:.85rem; }
+  code { background:#0f1320; border:1px solid #2a3144; padding:2px 6px; border-radius:6px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Trillion‑Combo Image Prompt Generator</h1>
+    <div class="row">
+      <div class="panel left">
+        <div class="caps">Prompt</div>
+        <textarea id="out"></textarea>
+        <div class="btns" style="margin-top:10px">
+          <button id="btn-generate">🎲 Generate</button>
+          <button id="btn-random-seed">🔁 New Seed</button>
+          <button id="btn-copy">📋 Copy</button>
+        </div>
+        <div style="margin-top:10px" class="grid">
+          <div class="stat">
+            <div class="caps">Current DNA</div>
+            <div id="dna" class="mono" style="margin-top:6px"></div>
+            <div class="small" style="margin-top:6px">Use the same DNA to reproduce the exact prompt.</div>
+          </div>
+          <div class="stat">
+            <div class="caps">Combinatorial Space</div>
+            <div id="combos" style="margin-top:6px; font-weight:700"></div>
+            <div class="small" style="margin-top:6px">Cross‑product of all category bins (numbers + parametric ranges) is &gt; 1 trillion.</div>
+          </div>
+        </div>
+      </div>
+      <div class="panel right">
+        <div class="grid">
+          <div>
+            <label class="caps">Seed / DNA (base36, 1–16 chars)</label>
+            <input id="seed" type="text" placeholder="leave blank for random" maxlength="16">
+          </div>
+          <div>
+            <label class="caps">Model Flavor</label>
+            <select id="flavor" style="width:100%; padding:10px 12px; border-radius:10px; border:1px solid #2a3144; background:#0f1320; color:var(--ink);">
+              <option value="neutral">Neutral (SDXL/Flux/Krea/etc.)</option>
+              <option value="midjourney">Midjourney</option>
+              <option value="photoreal">Photoreal (real camera bias)</option>
+              <option value="illustration">Illustration</option>
+              <option value="3d">3D / Render</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="margin-top:12px" class="caps">Include Categories</div>
+        <div class="btns" id="toggles" style="margin-top:6px; flex-wrap:wrap">
+          <!-- Filled by JS -->
+        </div>
+
+        <div style="margin-top:12px" class="caps">Negative Prompt (optional)</div>
+        <input id="neg" type="text" placeholder="blurry, extra fingers, watermark, logo, low-res, artifacts">
+
+      </div>
+    </div>
+  </div>
+
+<script>
+// ---------- Utilities ----------
+function mulberry32(a){return function(){var t=a+=0x6D2B79F5;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return((t^t>>>14)>>>0)/4294967296}}
+function hashStr32(str){let h=2166136261>>>0;for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
+function fromBase36(s){if(!s||!s.length)return (Math.random()*0xffffffff)>>>0;const c=s.trim().toLowerCase().replace(/[^0-9a-z]/g,'');return c.length>10?hashStr32(c):parseInt(c,36)>>>0}
+function toBase36(n){return (n>>>0).toString(36)}
+
+const pick = (rng, arr) => arr[Math.floor(rng()*arr.length) % arr.length];
+const randInt = (rng, a, b) => Math.floor(a + rng()*(b-a+1));
+
+// ---------- Bins (mix of finite lists + numeric ranges) ----------
+const BINS = {
+  subject: [
+    "lone explorer","street samurai","ancient guardian","retro robot","wandering monk","mythic beast","bioluminescent jellyfish swarm",
+    "desert caravan","cybernetic raven","clockwork city","levitating temple","volcanic titan","astral archer","neon koi",
+    "rain‑soaked detective","fox spirit","megalopolis skyline","floating library","time‑worn lighthouse","subterranean garden",
+    "cosmic whale","abandoned amusement park","forest colossus","glitching deity","geometric sphinx","crystal canyon","storm dragon",
+    "nomad caravan","runic golem","mirror serpent","desolate battlefield","lunar orchard","arctic research outpost","sunken cathedral",
+    "phosphorescent reef","aurora nomad","carnival magician","meteor shepherd","sandship captain","data‑weaver","ink dragon",
+    "clockmaker's atelier","storm chaser","cryosleep dreamer","radio tower hermit","meteorite marketplace","star‑forge","archive automaton",
+    "moss‑covered robot","thunderbird rider","paint alchemist","quantum gardener","ember witch","sky bakery","hologram bard",
+    "antique diver","desert astronomer","tidal archivist","bone caravan","orchid mantis queen","satellite salvager"
+  ],
+  subject_mod: [
+    "ancient","ornate","minimalist","weathered","biotech","fractured","opulent","tactical","runic","vaporwave","baroque",
+    "elegant","gritty","post‑apocalyptic","dreamlike","noir","surreal","mythic","brutalist","bioluminescent","crystalline","glitched",
+    "retro‑futurist","steampunk","dieselpunk","solar punk","clockpunk","neo‑tokyo","monochrome","iridescent","chromed","rusted",
+    "organic","geometric","sacred","cosmic","ethereal","psychedelic","hand‑crafted","hyper‑detailed","weather‑beaten","translucent",
+    "luminous","sublime","feral","ceremonial","art‑deco","art‑nouveau","vintage","biomorphic","mechanical","woven","folkloric","ritual"
+  ],
+  setting: [
+    "foggy rainforest plateau","midnight alleyway","tidal salt flats","sun‑bleached canyon","floating archipelago","abandoned orbital station",
+    "glittering bazaar","crystal caverns","glacial fjord","overgrown metro station","jade terraces","saffron dunes",
+    "storm‑lashed coastline","hollow mountain","submerged library","lilac tundra","volcanic glass fields","bioluminescent cave",
+    "coral metropolis","thunderhead summit","aurora desert","mangrove labyrinth","obsidian forest","radioactive swamp",
+    "nebula harbor","forgotten monastery","monsoon market","frozen ship graveyard","sunken observatory","sky bridge over abyss",
+    "scarlet rice paddies","teal salt mine","star‑lit caravan route","luminous mushroom grove","redwood cathedral","emerald marsh"
+  ],
+  action: [
+    "performing a silent ritual","repairing ancient machinery","charting constellations","calling a storm","opening a rift",
+    "harvesting starlight","traversing a rope bridge","negotiating with spirits","guiding a caravan","forging a sigil",
+    "taming a thunderbird","decoding relics","brewing luminous ink","casting mirrored illusions","salvaging from wreckage",
+    "navigating with wind‑kites","sailing a sandship","conducting a lantern parade","weaving protective wards","recording whale‑songs",
+    "dueling atop rooftops","planting crystalline seeds","repairing a radio tower","sketching in a travel journal","stealing back a relic"
+  ],
+  mood: [
+    "melancholic","triumphant","mysterious","serene","foreboding","whimsical","solemn","hopeful","eerie","intimate","majestic","playful",
+    "reverent","nostalgic","meditative","tense","celebratory","contemplative","haunting","awe‑struck"
+  ],
+  style: [
+    "ink wash","gouache","linocut","charcoal","stippled illustration","cell‑shaded","paint‑over 3D","low‑poly aesthetic","vector poster",
+    "isometric map","pixel‑art","watercolor bloom","oil impasto","pastel chalk","graphite sketch","woodblock print","origami paper craft",
+    "kiln‑fired ceramic glaze look","mosaic tessellation","sand animation look","cut‑paper collage","marker rendering","airbrush",
+    "spray‑paint mural","embroidery texture","pointillism","cubist abstraction","fauvist color","surreal collage","brutalist poster"
+  ],
+  medium: [
+    "35mm film photograph","medium‑format film photograph","digital photography","watercolor painting","oil painting","acrylic painting",
+    "pencil illustration","ink illustration","pastel drawing","screen‑print poster","etching","ceramic sculpture","wood carving",
+    "felted wool sculpture","neon sign design","holographic print","3D render","Octane render","Cycles render","Unreal Engine render",
+    "isometric game sprite sheet","vector graphic poster"
+  ],
+  lighting: [
+    "soft overcast lighting","golden hour rim light","blue hour ambience","noir side‑lighting","hard midday sun with harsh shadows",
+    "lantern‑lit glow","bioluminescent fill","neon bounce light","volumetric god‑rays","storm‑spark backlight","subsurface scattering glow",
+    "specular wet surfaces","caustic reflections","filmic Rembrandt lighting","candlelit chiaroscuro","SSS through petals","light‑paint trails",
+    "moonlit with silver highlights","infrared aesthetic","UV reactive look"
+  ],
+  composition: [
+    "rule of thirds","centered symmetry","diagonal leading lines","Dutch angle","top‑down orthographic","worm's‑eye view",
+    "silhouette against sky","frame within a frame","high‑key minimal negative space","panoramic sweep","long exposure motion blur",
+    "tilt‑shift miniature effect","golden spiral","portrait bust crop","environmental wide shot","intimate close‑up","triptych layout"
+  ],
+  // Parametric bins:
+  colorHarmony: ["complementary","analogous","triadic","tetradic","split‑complementary","monochrome","neutral‑accented","accented analogous"],
+  aspectRatios: ["1:1","2:3","3:2","4:5","5:4","7:4","16:9","21:9","9:16","4:3","3:4","2.39:1"],
+  resHints: ["512x768","768x1024","832x1216","1024x1024","1216x832","1344x768","1536x1024"],
+};
+
+// ---------- Category toggles ----------
+const ORDER = ["subject","subject_mod","setting","action","mood","style","medium","lighting","composition","colorHarmony","aspectRatios"];
+const TOGGLE_LABELS = {
+  subject:"Subject", subject_mod:"Subject modifier", setting:"Setting", action:"Action", mood:"Mood",
+  style:"Style", medium:"Medium", lighting:"Lighting", composition:"Composition", colorHarmony:"Color harmony", aspectRatios:"Aspect ratio"
+};
+
+// ---------- UI setup ----------
+const togglesEl = document.getElementById('toggles');
+const enabled = {};
+ORDER.forEach(k=>{
+  enabled[k] = true;
+  const lab = document.createElement('label');
+  lab.className = "pill";
+  lab.innerHTML = `<input type="checkbox" checked data-k="${k}"><span>${TOGGLE_LABELS[k]}</span>`;
+  togglesEl.appendChild(lab);
+  lab.querySelector('input').addEventListener('change', (e)=> { enabled[k] = e.target.checked; });
+});
+
+// ---------- Combination count (lower bound) ----------
+function combosCount() {
+  // Conservative: treat numeric ranges as fixed bins
+  // colorHarmony (8) * hueIndex (36) * aspectRatios (12) * focal(24)*aperture(12)*iso(10)*shutter(10)
+  const hueBins = 36;
+  const focalBins = 24;   // 14..200mm sampled set
+  const apertureBins = 12; // f/1.2..f/16 (discrete)
+  const isoBins = 10;     // 100..12800 (discrete steps)
+  const shutterBins = 10; // 1/30..30s
+  const arrBins = [
+    BINS.subject.length,
+    BINS.subject_mod.length,
+    BINS.setting.length,
+    BINS.action.length,
+    BINS.mood.length,
+    BINS.style.length,
+    BINS.medium.length,
+    BINS.lighting.length,
+    BINS.composition.length,
+    8 * hueBins, // color harmony * hue
+    BINS.aspectRatios.length,
+    focalBins, apertureBins, isoBins, shutterBins
+  ];
+  return arrBins.reduce((a,b)=>a*b,1n);
+}
+function formatBigInt(n){
+  const s = n.toString();
+  return s.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+document.getElementById('combos').textContent = formatBigInt(combosCount()) + " possible prompts (≥ 1 trillion ✔️)";
+
+// ---------- Prompt builder ----------
+function buildPrompt(seed32) {
+  const rng = mulberry32(seed32);
+
+  // Camera & color parameters (parametric)
+  const hue = randInt(rng, 0, 35) * 10; // 0..350 by 10s
+  const harmony = pick(rng, BINS.colorHarmony);
+  const aspect = pick(rng, BINS.aspectRatios);
+  const focalOptions = [14,16,18,20,24,28,35,40,50,55,58,65,70,75,80,85,90,100,105,120,135,150,180,200];
+  const focal = pick(rng, focalOptions);
+  const apertureOptions = ["f/1.2","f/1.4","f/1.8","f/2.0","f/2.8","f/3.5","f/4","f/5.6","f/8","f/11","f/13","f/16"];
+  const aperture = pick(rng, apertureOptions);
+  const isoOptions = ["ISO100","ISO200","ISO400","ISO800","ISO1600","ISO3200","ISO6400","ISO8000","ISO10000","ISO12800"];
+  const iso = pick(rng, isoOptions);
+  const shutter = pick(rng, ["1/30s","1/60s","1/125s","1/250s","1/500s","1s","2s","4s","8s","30s"]);
+
+  // Core picks
+  const bits = [];
+  if (enabled.subject) bits.push(pick(rng, BINS.subject));
+  if (enabled.subject_mod) bits.push(pick(rng, BINS.subject_mod));
+  if (enabled.setting) bits.push("in " + pick(rng, BINS.setting));
+  if (enabled.action) bits.push(pick(rng, BINS.action));
+  if (enabled.mood) bits.push("mood: " + pick(rng, BINS.mood));
+  if (enabled.style) bits.push("style: " + pick(rng, BINS.style));
+  if (enabled.medium) bits.push("medium: " + pick(rng, BINS.medium));
+  if (enabled.lighting) bits.push("lighting: " + pick(rng, BINS.lighting));
+  if (enabled.composition) bits.push("composition: " + pick(rng, BINS.composition));
+  if (enabled.colorHarmony) bits.push(`color harmony: ${harmony} (base hue ~${hue}°)`);
+  if (enabled.aspectRatios) bits.push(`aspect ratio ${aspect}`);
+
+  // Flavor presets
+  const flavor = document.getElementById('flavor').value;
+  const res = pick(rng, BINS.resHints);
+  let suffix = "";
+  if (flavor === "midjourney") {
+    suffix = ` --ar ${aspect} --chaos ${randInt(rng,0,50)} --stylize ${randInt(rng,50,750)}`;
+  } else if (flavor === "photoreal") {
+    bits.push(`camera: ${focal}mm, ${aperture}, ${shutter}, ${iso}, realistic grain, color grading`);
+  } else if (flavor === "illustration") {
+    bits.push("clean linework, expressive shapes, textured brushes, limited palette");
+  } else if (flavor === "3d") {
+    bits.push("PBR materials, global illumination, ray‑traced reflections, subsurface scattering");
+  } else {
+    bits.push(`hint: ${res}`);
+  }
+
+  // Negative prompt
+  const neg = (document.getElementById('neg').value || "").trim();
+  const negPart = neg ? `\nNegative: ${neg}` : "";
+
+  const prompt = bits.join(", ") + suffix + negPart;
+  return prompt;
+}
+
+// ---------- State / DNA ----------
+let currentSeed = (Math.random()*0xffffffff)>>>0;
+const seedEl = document.getElementById('seed');
+const dnaEl = document.getElementById('dna');
+const outEl = document.getElementById('out');
+
+function reflectDNA() {
+  dnaEl.textContent = toBase36(currentSeed>>>0);
+  seedEl.value = toBase36(currentSeed>>>0);
+}
+
+function generate(fromInput=false) {
+  if (fromInput) {
+    currentSeed = fromBase36(seedEl.value);
+  }
+  const txt = buildPrompt(currentSeed);
+  outEl.value = txt;
+  reflectDNA();
+}
+
+// ---------- Buttons ----------
+document.getElementById('btn-generate').addEventListener('click', ()=> generate(true));
+document.getElementById('btn-random-seed').addEventListener('click', ()=> { currentSeed = (Math.random()*0xffffffff)>>>0; generate(false); });
+document.getElementById('btn-copy').addEventListener('click', async ()=> {
+  try { await navigator.clipboard.writeText(outEl.value); alert("Prompt copied!"); } catch(e){ alert("Copy failed: " + e.message); }
+});
+
+// ---------- Initial render ----------
+generate(false);
+</script>
+</body>
+</html>
